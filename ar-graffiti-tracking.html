@@ -1,0 +1,1048 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>AR Graffiti — Tracking</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+:root {
+  --neon: #00ff88;
+  --pink: #ff2d78;
+  --yellow: #ffe600;
+  --cyan: #00cfff;
+  --bg: #080810;
+  --panel: #0f0f1a;
+  --border: #1e1e2e;
+}
+* { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+body {
+  background: var(--bg);
+  color: #fff;
+  font-family: 'Space Mono', monospace;
+  height: 100dvh;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+/* HEADER */
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 14px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+  z-index: 100;
+}
+.logo {
+  font-family: 'Bebas Neue', sans-serif;
+  font-size: 22px;
+  letter-spacing: 4px;
+  background: linear-gradient(90deg, var(--neon), var(--cyan));
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+.status-row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+}
+.track-status {
+  font-size: 9px;
+  letter-spacing: 1px;
+  padding: 2px 8px;
+  border-radius: 10px;
+  background: #1a1a2a;
+  border: 1px solid var(--border);
+  color: #555;
+  transition: all .3s;
+}
+.track-status.tracking { border-color: var(--neon); color: var(--neon); }
+.track-status.lost { border-color: var(--pink); color: var(--pink); }
+.track-status.loading { border-color: var(--yellow); color: var(--yellow); }
+.coords-small { font-size: 8px; color: #333; }
+
+/* VIEWS */
+#views { flex:1; position:relative; overflow:hidden; }
+
+/* AR VIEW */
+#arView {
+  position: absolute; inset: 0;
+  display: flex; flex-direction: column;
+}
+#camContainer {
+  position: relative;
+  flex: 1;
+  background: #000;
+  overflow: hidden;
+}
+#camFeed {
+  width:100%; height:100%;
+  object-fit: cover;
+  display: block;
+}
+/* Hidden processing canvas */
+#procCanvas { display:none; }
+
+/* Draw canvas — on top */
+#drawCanvas {
+  position: absolute; inset: 0;
+  cursor: crosshair;
+  touch-action: none;
+}
+
+/* Scanlines */
+#camContainer::after {
+  content:'';
+  position:absolute; inset:0;
+  background: repeating-linear-gradient(
+    0deg, transparent, transparent 3px,
+    rgba(0,255,136,.012) 3px, rgba(0,255,136,.012) 4px
+  );
+  pointer-events:none;
+  z-index:2;
+}
+
+/* Corner brackets */
+.bracket {
+  position:absolute; width:20px; height:20px;
+  border-color:var(--neon); border-style:solid; opacity:.6; z-index:3;
+}
+.bracket.tl { top:10px; left:10px; border-width:2px 0 0 2px; }
+.bracket.tr { top:10px; right:10px; border-width:2px 2px 0 0; }
+.bracket.bl { bottom:10px; left:10px; border-width:0 0 2px 2px; }
+.bracket.br { bottom:10px; right:10px; border-width:0 2px 2px 0; }
+
+/* Feature points overlay (debug) */
+#featureCanvas {
+  position:absolute; inset:0;
+  pointer-events:none; z-index:1;
+  opacity:.5;
+  display:none;
+}
+
+/* TOOLBAR */
+#toolbar {
+  background: var(--panel);
+  border-top: 1px solid var(--border);
+  padding: 8px 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+#toolbar::-webkit-scrollbar { display:none; }
+
+.color-swatch {
+  width:26px; height:26px; border-radius:50%; cursor:pointer;
+  border:2px solid transparent; transition:transform .15s, border-color .15s;
+  flex-shrink:0;
+}
+.color-swatch.active { border-color:#fff; transform:scale(1.3); }
+
+.tool-btn {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: #666;
+  font-family: 'Space Mono', monospace;
+  font-size: 9px;
+  padding: 5px 9px;
+  border-radius: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all .15s;
+  flex-shrink: 0;
+}
+.tool-btn:hover, .tool-btn.active { border-color:var(--neon); color:var(--neon); }
+.tool-btn.danger:hover { border-color:var(--pink); color:var(--pink); }
+
+.size-slider {
+  -webkit-appearance:none; appearance:none;
+  width:70px; height:3px;
+  background: var(--border); border-radius:2px;
+  outline:none; flex-shrink:0;
+}
+.size-slider::-webkit-slider-thumb {
+  -webkit-appearance:none;
+  width:13px; height:13px; border-radius:50%;
+  background:var(--neon); cursor:pointer;
+}
+
+.sep { width:1px; height:22px; background:var(--border); flex-shrink:0; }
+
+#saveBtn {
+  margin-left:auto;
+  background: var(--pink);
+  color:#fff;
+  font-family:'Bebas Neue',sans-serif;
+  font-size:15px; letter-spacing:2px;
+  border:none; padding:7px 14px; border-radius:4px;
+  cursor:pointer; flex-shrink:0; transition:opacity .15s;
+}
+#saveBtn:active { opacity:.7; }
+
+/* MAP VIEW */
+#mapView {
+  position:absolute; inset:0;
+  display:none; flex-direction:column;
+}
+#map { flex:1; }
+
+/* NAV */
+#nav {
+  display:flex;
+  border-top:1px solid var(--border);
+  background:var(--panel);
+  flex-shrink:0;
+}
+.nav-tab {
+  flex:1; display:flex; flex-direction:column;
+  align-items:center; justify-content:center;
+  padding:9px 0; cursor:pointer;
+  border:none; background:none; color:#444;
+  font-family:'Space Mono',monospace; font-size:8px;
+  gap:3px; letter-spacing:1px; text-transform:uppercase;
+  transition:color .15s;
+  border-top:2px solid transparent;
+}
+.nav-tab.active { color:var(--neon); border-top-color:var(--neon); }
+.nav-icon { font-size:16px; }
+
+/* MODAL */
+#modal {
+  position:fixed; inset:0;
+  background:rgba(0,0,0,.88);
+  display:none; align-items:center; justify-content:center;
+  z-index:9999; padding:20px;
+}
+#modal.open { display:flex; }
+.modal-box {
+  background:var(--panel); border:1px solid var(--border);
+  border-radius:8px; padding:20px; width:100%; max-width:360px;
+}
+.modal-title {
+  font-family:'Bebas Neue',sans-serif; font-size:20px;
+  letter-spacing:3px; color:var(--neon); margin-bottom:14px;
+}
+.preview-img {
+  width:100%; border-radius:6px;
+  border:1px solid var(--border); margin-bottom:12px;
+}
+.modal-label { font-size:9px; color:#555; margin-bottom:5px; letter-spacing:1px; }
+.modal-input {
+  width:100%; background:var(--bg); border:1px solid var(--border);
+  color:#fff; font-family:'Space Mono',monospace; font-size:11px;
+  padding:7px 10px; border-radius:4px; margin-bottom:10px;
+}
+.modal-input:focus { outline:none; border-color:var(--neon); }
+.modal-actions { display:flex; gap:8px; margin-top:4px; }
+.btn-cancel {
+  flex:1; background:none; border:1px solid var(--border);
+  color:#555; font-family:'Space Mono',monospace; font-size:10px;
+  padding:9px; border-radius:4px; cursor:pointer;
+}
+.btn-confirm {
+  flex:2; background:var(--pink); border:none; color:#fff;
+  font-family:'Bebas Neue',sans-serif; font-size:17px;
+  letter-spacing:2px; padding:9px; border-radius:4px; cursor:pointer;
+}
+
+/* LOADING OVERLAY */
+#loadingOverlay {
+  position:absolute; inset:0;
+  background:rgba(8,8,16,.92);
+  display:flex; flex-direction:column;
+  align-items:center; justify-content:center;
+  gap:14px; z-index:10;
+}
+.load-title {
+  font-family:'Bebas Neue',sans-serif; font-size:24px;
+  letter-spacing:4px; color:var(--neon);
+}
+.load-bar-wrap {
+  width:200px; height:3px; background:var(--border); border-radius:2px;
+}
+.load-bar {
+  height:100%; width:0%; background:var(--neon);
+  border-radius:2px; transition:width .4s;
+}
+.load-sub { font-size:9px; color:#444; letter-spacing:1px; }
+
+/* NO CAM */
+#noCam {
+  position:absolute; inset:0;
+  display:flex; flex-direction:column;
+  align-items:center; justify-content:center;
+  gap:10px; background:var(--bg); color:#444;
+  font-size:11px; text-align:center; padding:20px; z-index:5;
+}
+#noCam .big { font-size:36px; }
+#startCamBtn {
+  background:var(--neon); color:#000; border:none;
+  font-family:'Bebas Neue',sans-serif; font-size:17px;
+  letter-spacing:2px; padding:9px 22px; border-radius:4px; cursor:pointer;
+}
+
+/* TOAST */
+#toast {
+  position:fixed; bottom:72px; left:50%;
+  transform:translateX(-50%) translateY(16px);
+  background:var(--neon); color:#000;
+  font-family:'Bebas Neue',sans-serif; font-size:15px; letter-spacing:2px;
+  padding:8px 18px; border-radius:4px;
+  opacity:0; transition:opacity .3s, transform .3s;
+  pointer-events:none; white-space:nowrap; z-index:9998;
+}
+#toast.show { opacity:1; transform:translateX(-50%) translateY(0); }
+
+/* Pin count */
+.count-badge {
+  background:var(--pink); color:#fff; font-size:9px;
+  border-radius:8px; padding:1px 6px; display:inline-block;
+}
+
+/* Graffiti popup */
+.graffiti-popup img { width:170px; border-radius:4px; display:block; margin-bottom:6px; }
+.graffiti-popup .pop-title {
+  font-family:'Bebas Neue',sans-serif; font-size:15px;
+  letter-spacing:2px; color:var(--pink);
+}
+.graffiti-popup .pop-time { font-size:9px; color:#777; margin-top:2px; }
+
+/* Debug toggle */
+#debugBtn {
+  position:absolute; top:8px; right:8px;
+  background:rgba(0,0,0,.5); border:1px solid #333;
+  color:#444; font-size:8px; padding:3px 6px; border-radius:3px;
+  cursor:pointer; z-index:4; font-family:'Space Mono',monospace;
+}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="logo">AR GRAFFITI</div>
+  <div class="status-row">
+    <div class="track-status loading" id="trackStatus">⏳ LOADING CV</div>
+    <div class="coords-small" id="coordVal">GPS: --</div>
+  </div>
+</header>
+
+<div id="views">
+
+  <!-- AR VIEW -->
+  <div id="arView">
+    <div id="camContainer">
+      <video id="camFeed" autoplay playsinline muted></video>
+      <canvas id="procCanvas"></canvas>
+      <canvas id="featureCanvas"></canvas>
+      <canvas id="drawCanvas"></canvas>
+      <div class="bracket tl"></div>
+      <div class="bracket tr"></div>
+      <div class="bracket bl"></div>
+      <div class="bracket br"></div>
+      <button id="debugBtn" onclick="toggleDebug()">DBG</button>
+
+      <!-- Loading OpenCV -->
+      <div id="loadingOverlay">
+        <div class="load-title">LOADING CV ENGINE</div>
+        <div class="load-bar-wrap"><div class="load-bar" id="loadBar"></div></div>
+        <div class="load-sub" id="loadSub">OpenCV.js を読み込んでいます...</div>
+      </div>
+
+      <!-- No camera -->
+      <div id="noCam" style="display:none">
+        <div class="big">📷</div>
+        <div>カメラへのアクセスが必要です</div>
+        <button id="startCamBtn" onclick="startCamera()">カメラを起動</button>
+      </div>
+    </div>
+
+    <div id="toolbar">
+      <div class="color-swatch active" style="background:#00ff88" data-color="#00ff88"></div>
+      <div class="color-swatch" style="background:#ff2d78" data-color="#ff2d78"></div>
+      <div class="color-swatch" style="background:#ffe600" data-color="#ffe600"></div>
+      <div class="color-swatch" style="background:#00cfff" data-color="#00cfff"></div>
+      <div class="color-swatch" style="background:#ff7b00" data-color="#ff7b00"></div>
+      <div class="color-swatch" style="background:#ffffff" data-color="#ffffff"></div>
+      <div class="sep"></div>
+      <input type="range" class="size-slider" id="sizeSlider" min="2" max="40" value="8">
+      <div class="sep"></div>
+      <button class="tool-btn active" id="penBtn">✏️ PEN</button>
+      <button class="tool-btn" id="eraserBtn">⬜ ERASE</button>
+      <button class="tool-btn danger" id="clearBtn">🗑 CLEAR</button>
+      <div class="sep"></div>
+      <button id="saveBtn">📍 SAVE</button>
+    </div>
+  </div>
+
+  <!-- MAP VIEW -->
+  <div id="mapView">
+    <div id="map"></div>
+  </div>
+
+</div>
+
+<div id="nav">
+  <button class="nav-tab active" id="tabAR" onclick="switchTab('ar')">
+    <span class="nav-icon">🎨</span>AR DRAW
+  </button>
+  <button class="nav-tab" id="tabMap" onclick="switchTab('map')">
+    <span class="nav-icon">🗺️</span>MAP <span class="count-badge" id="pinCountVal">0</span>
+  </button>
+</div>
+
+<!-- SAVE MODAL -->
+<div id="modal">
+  <div class="modal-box">
+    <div class="modal-title">📍 PIN GRAFFITI</div>
+    <img id="previewImg" class="preview-img" src="" alt="preview">
+    <div class="modal-label">TITLE</div>
+    <input type="text" class="modal-input" id="pinTitle" placeholder="例: 渋谷のネコ">
+    <div class="modal-label">LOCATION</div>
+    <input type="text" class="modal-input" id="pinLocation" readonly>
+    <div class="modal-actions">
+      <button class="btn-cancel" onclick="closeModal()">CANCEL</button>
+      <button class="btn-confirm" onclick="confirmSave()">SAVE!</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast"></div>
+
+<!-- OpenCV.js -->
+<script>
+// ─── Load OpenCV with progress ────────────────────────────────
+function setLoadProgress(pct, msg) {
+  document.getElementById('loadBar').style.width = pct + '%';
+  document.getElementById('loadSub').textContent = msg;
+}
+
+setLoadProgress(10, 'OpenCV.js をダウンロード中...');
+
+var cvScript = document.createElement('script');
+cvScript.async = true;
+cvScript.src = 'https://docs.opencv.org/4.8.0/opencv.js';
+cvScript.onload = function() {
+  setLoadProgress(60, 'OpenCV.js を初期化中...');
+};
+document.head.appendChild(cvScript);
+
+var Module = {
+  onRuntimeInitialized: function() {
+    setLoadProgress(100, '完了！');
+    setTimeout(() => {
+      document.getElementById('loadingOverlay').style.display = 'none';
+      onCVReady();
+    }, 400);
+  }
+};
+</script>
+
+<script>
+// ══════════════════════════════════════════════════════════════
+//  STATE
+// ══════════════════════════════════════════════════════════════
+let cv; // assigned after OpenCV ready
+let currentColor = '#00ff88';
+let brushSize = 8;
+let isEraser = false;
+let isDrawing = false;
+let lastX = 0, lastY = 0;
+let userLat = 35.6812, userLng = 139.7671;
+let pins = [];
+try { pins = JSON.parse(localStorage.getItem('arGraffitiPins') || '[]'); } catch(e) {}
+let map, userMarker, pendingDataURL;
+let debugMode = false;
+
+// ── Tracking state ──
+let trackingReady = false;
+let prevGray = null;       // cv.Mat: previous frame grayscale
+let prevKeypoints = null;  // array of {x,y}
+let prevDescriptors = null;// cv.Mat
+
+// ── Strokes stored in "world space" ──
+// Each stroke: array of {x, y} in normalized coords (0-1) relative to first frame
+// We maintain a cumulative homography from world→current-frame
+let worldStrokes = [];     // [{color, size, points:[{x,y}]}]
+let activeStroke = null;
+let cumulativeH = null;    // 3x3 homography (world→screen), cv.Mat
+let frameCount = 0;
+let trackingLost = false;
+let lostFrames = 0;
+
+// Canvas refs
+const camFeed = document.getElementById('camFeed');
+const procCanvas = document.getElementById('procCanvas');
+const drawCanvas = document.getElementById('drawCanvas');
+const featureCanvas = document.getElementById('featureCanvas');
+const ctx = drawCanvas.getContext('2d');
+const fCtx = featureCanvas.getContext('2d');
+const pCtx = procCanvas.getContext('2d');
+
+// ══════════════════════════════════════════════════════════════
+//  CANVAS RESIZE
+// ══════════════════════════════════════════════════════════════
+function resizeCanvases() {
+  const rect = document.getElementById('camContainer').getBoundingClientRect();
+  const w = Math.floor(rect.width), h = Math.floor(rect.height);
+  [drawCanvas, featureCanvas].forEach(c => {
+    c.width = w; c.height = h;
+  });
+  // proc canvas for tracking — smaller for perf
+  procCanvas.width = Math.floor(w / 2);
+  procCanvas.height = Math.floor(h / 2);
+  // Reset tracking on resize
+  resetTracking();
+}
+window.addEventListener('resize', () => { resizeCanvases(); });
+
+// ══════════════════════════════════════════════════════════════
+//  OPENCV READY
+// ══════════════════════════════════════════════════════════════
+function onCVReady() {
+  cv = window.cv;
+  setTrackStatus('INIT', 'loading');
+  startCamera();
+}
+
+// ══════════════════════════════════════════════════════════════
+//  CAMERA
+// ══════════════════════════════════════════════════════════════
+async function startCamera() {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 } }
+    });
+    camFeed.srcObject = stream;
+    camFeed.style.display = 'block';
+    document.getElementById('noCam').style.display = 'none';
+    camFeed.onloadedmetadata = () => {
+      resizeCanvases();
+      setTrackStatus('READY', 'tracking');
+      requestAnimationFrame(trackingLoop);
+    };
+    showToast('📷 カメラ起動！');
+  } catch(err) {
+    document.getElementById('noCam').style.display = 'flex';
+    setTrackStatus('NO CAM', 'lost');
+    console.warn('Camera error:', err);
+  }
+}
+
+// ══════════════════════════════════════════════════════════════
+//  TRACKING LOOP
+// ══════════════════════════════════════════════════════════════
+const PROC_W = () => procCanvas.width;
+const PROC_H = () => procCanvas.height;
+const MAX_FEATURES = 200;
+const MIN_MATCH = 12;
+const LOST_THRESHOLD = 5;
+
+function captureGray() {
+  if (camFeed.readyState < 2) return null;
+  pCtx.drawImage(camFeed, 0, 0, PROC_W(), PROC_H());
+  const frame = cv.imread(procCanvas);
+  const gray = new cv.Mat();
+  cv.cvtColor(frame, gray, cv.COLOR_RGBA2GRAY);
+  frame.delete();
+  return gray;
+}
+
+function detectFeatures(gray) {
+  // Use goodFeaturesToTrack (Shi-Tomasi) — fast and reliable
+  const corners = new cv.Mat();
+  const mask = new cv.Mat();
+  cv.goodFeaturesToTrack(gray, corners, MAX_FEATURES, 0.01, 10, mask, 3, false, 0.04);
+  mask.delete();
+  const pts = [];
+  for (let i = 0; i < corners.rows; i++) {
+    pts.push({ x: corners.data32F[i*2], y: corners.data32F[i*2+1] });
+  }
+  corners.delete();
+  return pts;
+}
+
+function trackingLoop() {
+  requestAnimationFrame(trackingLoop);
+  frameCount++;
+
+  // Only process every 2nd frame for performance
+  if (frameCount % 2 !== 0) {
+    renderStrokes();
+    return;
+  }
+
+  if (!cv || camFeed.readyState < 2) return;
+
+  const currGray = captureGray();
+  if (!currGray) return;
+
+  if (!prevGray || !prevKeypoints || prevKeypoints.length < MIN_MATCH) {
+    // Initialize reference frame
+    if (prevGray) prevGray.delete();
+    prevGray = currGray;
+    prevKeypoints = detectFeatures(currGray);
+
+    if (prevKeypoints.length >= MIN_MATCH) {
+      if (!cumulativeH) {
+        // Identity matrix
+        cumulativeH = cv.matFromArray(3, 3, cv.CV_64F,
+          [1,0,0, 0,1,0, 0,0,1]);
+      }
+      setTrackStatus('TRACKING', 'tracking');
+      trackingReady = true;
+    }
+    return;
+  }
+
+  // Build point matrices for optical flow
+  const prevPtsMat = cv.matFromArray(prevKeypoints.length, 1, cv.CV_32FC2,
+    prevKeypoints.flatMap(p => [p.x, p.y]));
+  const currPtsMat = new cv.Mat();
+  const status = new cv.Mat();
+  const err = new cv.Mat();
+
+  try {
+    cv.calcOpticalFlowPyrLK(prevGray, currGray, prevPtsMat, currPtsMat, status, err);
+  } catch(e) {
+    prevPtsMat.delete(); currPtsMat.delete(); status.delete(); err.delete();
+    currGray.delete();
+    return;
+  }
+
+  // Collect good matches
+  const prevGood = [], currGood = [];
+  for (let i = 0; i < status.rows; i++) {
+    if (status.data[i]) {
+      prevGood.push(prevKeypoints[i]);
+      currGood.push({ x: currPtsMat.data32F[i*2], y: currPtsMat.data32F[i*2+1] });
+    }
+  }
+  prevPtsMat.delete(); currPtsMat.delete(); status.delete(); err.delete();
+
+  if (prevGood.length >= MIN_MATCH) {
+    // Find homography prev→curr
+    const src = cv.matFromArray(prevGood.length, 1, cv.CV_32FC2,
+      prevGood.flatMap(p => [p.x, p.y]));
+    const dst = cv.matFromArray(currGood.length, 1, cv.CV_32FC2,
+      currGood.flatMap(p => [p.x, p.y]));
+    const H = cv.findHomography(src, dst, cv.RANSAC, 3.0);
+    src.delete(); dst.delete();
+
+    if (H && !H.empty()) {
+      // Scale from procCanvas coords to drawCanvas coords
+      const scaleX = drawCanvas.width / PROC_W();
+      const scaleY = drawCanvas.height / PROC_H();
+
+      // Build scale matrices
+      const S = cv.matFromArray(3,3,cv.CV_64F,[scaleX,0,0, 0,scaleY,0, 0,0,1]);
+      const Sinv = cv.matFromArray(3,3,cv.CV_64F,[1/scaleX,0,0, 0,1/scaleY,0, 0,0,1]);
+
+      // H_screen = S * H * S_inv
+      const tmp1 = new cv.Mat(), tmp2 = new cv.Mat();
+      const H64 = new cv.Mat(); H.convertTo(H64, cv.CV_64F);
+      cv.gemm(S, H64, 1, new cv.Mat(), 0, tmp1);
+      cv.gemm(tmp1, Sinv, 1, new cv.Mat(), 0, tmp2);
+
+      // Update cumulative: new_world→screen = H_screen * old_world→screen
+      const newH = new cv.Mat();
+      cv.gemm(tmp2, cumulativeH, 1, new cv.Mat(), 0, newH);
+      cumulativeH.delete();
+      cumulativeH = newH;
+
+      tmp1.delete(); tmp2.delete(); H64.delete(); S.delete(); Sinv.delete();
+      H.delete();
+
+      trackingLost = false;
+      lostFrames = 0;
+      setTrackStatus(`TRACKING ${prevGood.length}pts`, 'tracking');
+    } else {
+      handleTrackingLost();
+    }
+
+    // Draw debug feature points
+    if (debugMode) drawDebugPoints(currGood);
+
+    // Update for next frame
+    prevGray.delete();
+    prevGray = currGray;
+    prevKeypoints = currGood;
+  } else {
+    currGray.delete();
+    handleTrackingLost();
+  }
+
+  renderStrokes();
+}
+
+function handleTrackingLost() {
+  lostFrames++;
+  if (lostFrames > LOST_THRESHOLD) {
+    trackingLost = true;
+    setTrackStatus('LOST — MOVE SLOWLY', 'lost');
+    // Reset reference to reacquire
+    if (prevGray) { prevGray.delete(); prevGray = null; }
+    prevKeypoints = null;
+    lostFrames = 0;
+  }
+}
+
+// ══════════════════════════════════════════════════════════════
+//  RENDER STROKES (world → screen)
+// ══════════════════════════════════════════════════════════════
+function transformPoint(x, y, H) {
+  // Apply 3x3 homography to point
+  const d = H.data64F;
+  const w = d[6]*x + d[7]*y + d[8];
+  return {
+    x: (d[0]*x + d[1]*y + d[2]) / w,
+    y: (d[3]*x + d[4]*y + d[5]) / w
+  };
+}
+
+function renderStrokes() {
+  ctx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
+
+  if (!cumulativeH) return;
+
+  for (const stroke of worldStrokes) {
+    if (stroke.points.length < 2) continue;
+    ctx.beginPath();
+    ctx.strokeStyle = stroke.color;
+    ctx.lineWidth = stroke.size;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.shadowColor = stroke.color;
+    ctx.shadowBlur = stroke.size * 0.7;
+
+    const p0 = transformPoint(stroke.points[0].x, stroke.points[0].y, cumulativeH);
+    ctx.moveTo(p0.x, p0.y);
+    for (let i = 1; i < stroke.points.length; i++) {
+      const p = transformPoint(stroke.points[i].x, stroke.points[i].y, cumulativeH);
+      ctx.lineTo(p.x, p.y);
+    }
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+  }
+
+  // Draw active stroke (screen coords, not yet committed to world)
+  if (activeStroke && activeStroke.screenPoints && activeStroke.screenPoints.length > 1) {
+    ctx.beginPath();
+    ctx.strokeStyle = activeStroke.color;
+    ctx.lineWidth = activeStroke.size;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.shadowColor = activeStroke.color;
+    ctx.shadowBlur = activeStroke.size * 0.7;
+    ctx.moveTo(activeStroke.screenPoints[0].x, activeStroke.screenPoints[0].y);
+    for (let i = 1; i < activeStroke.screenPoints.length; i++) {
+      ctx.lineTo(activeStroke.screenPoints[i].x, activeStroke.screenPoints[i].y);
+    }
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+  }
+}
+
+// ══════════════════════════════════════════════════════════════
+//  INVERSE HOMOGRAPHY (screen → world)
+// ══════════════════════════════════════════════════════════════
+function invertHomography(H) {
+  const inv = new cv.Mat();
+  cv.invert(H, inv, cv.DECOMP_LU);
+  return inv;
+}
+
+function screenToWorld(x, y) {
+  if (!cumulativeH) return {x, y};
+  const inv = invertHomography(cumulativeH);
+  const p = transformPoint(x, y, inv);
+  inv.delete();
+  return p;
+}
+
+// ══════════════════════════════════════════════════════════════
+//  DRAWING INPUT
+// ══════════════════════════════════════════════════════════════
+function getPos(e) {
+  const rect = drawCanvas.getBoundingClientRect();
+  const src = e.touches ? e.touches[0] : e;
+  return {
+    x: (src.clientX - rect.left) * (drawCanvas.width / rect.width),
+    y: (src.clientY - rect.top) * (drawCanvas.height / rect.height)
+  };
+}
+
+function startDraw(e) {
+  e.preventDefault();
+  if (isEraser) {
+    eraseAt(getPos(e));
+    return;
+  }
+  isDrawing = true;
+  const sp = getPos(e);
+  activeStroke = {
+    color: currentColor,
+    size: brushSize,
+    screenPoints: [sp],
+    points: []  // world points filled on end
+  };
+}
+
+function draw(e) {
+  if (!isDrawing || !activeStroke) return;
+  e.preventDefault();
+  const sp = getPos(e);
+  activeStroke.screenPoints.push(sp);
+}
+
+function endDraw(e) {
+  if (!isDrawing || !activeStroke) return;
+  isDrawing = false;
+  // Convert screen points to world points
+  const worldPoints = activeStroke.screenPoints.map(p => screenToWorld(p.x, p.y));
+  if (worldPoints.length > 1) {
+    worldStrokes.push({
+      color: activeStroke.color,
+      size: activeStroke.size,
+      points: worldPoints
+    });
+  }
+  activeStroke = null;
+}
+
+// Eraser: remove strokes whose world points (projected to screen) are near tap
+function eraseAt(sp) {
+  const radius = brushSize * 3;
+  worldStrokes = worldStrokes.filter(stroke => {
+    for (const wp of stroke.points) {
+      if (!cumulativeH) return true;
+      const projected = transformPoint(wp.x, wp.y, cumulativeH);
+      const dx = projected.x - sp.x, dy = projected.y - sp.y;
+      if (Math.sqrt(dx*dx + dy*dy) < radius) return false;
+    }
+    return true;
+  });
+}
+
+drawCanvas.addEventListener('mousedown', startDraw);
+drawCanvas.addEventListener('mousemove', draw);
+drawCanvas.addEventListener('mouseup', endDraw);
+drawCanvas.addEventListener('touchstart', startDraw, {passive:false});
+drawCanvas.addEventListener('touchmove', draw, {passive:false});
+drawCanvas.addEventListener('touchend', endDraw);
+
+// ══════════════════════════════════════════════════════════════
+//  TRACKING RESET
+// ══════════════════════════════════════════════════════════════
+function resetTracking() {
+  if (prevGray) { prevGray.delete(); prevGray = null; }
+  if (cumulativeH) { cumulativeH.delete(); cumulativeH = null; }
+  prevKeypoints = null;
+  worldStrokes = [];
+  activeStroke = null;
+  frameCount = 0;
+  trackingLost = false;
+  lostFrames = 0;
+  setTrackStatus('RESET', 'loading');
+}
+
+// ══════════════════════════════════════════════════════════════
+//  DEBUG
+// ══════════════════════════════════════════════════════════════
+function toggleDebug() {
+  debugMode = !debugMode;
+  featureCanvas.style.display = debugMode ? 'block' : 'none';
+  document.getElementById('debugBtn').style.color = debugMode ? '#00ff88' : '#444';
+}
+
+function drawDebugPoints(pts) {
+  fCtx.clearRect(0, 0, featureCanvas.width, featureCanvas.height);
+  const sx = drawCanvas.width / PROC_W();
+  const sy = drawCanvas.height / PROC_H();
+  fCtx.fillStyle = '#00ff88';
+  for (const p of pts) {
+    fCtx.beginPath();
+    fCtx.arc(p.x * sx, p.y * sy, 2, 0, Math.PI*2);
+    fCtx.fill();
+  }
+}
+
+// ══════════════════════════════════════════════════════════════
+//  TOOLBAR
+// ══════════════════════════════════════════════════════════════
+document.querySelectorAll('.color-swatch').forEach(sw => {
+  sw.addEventListener('click', () => {
+    document.querySelectorAll('.color-swatch').forEach(s => s.classList.remove('active'));
+    sw.classList.add('active');
+    currentColor = sw.dataset.color;
+    isEraser = false;
+    document.getElementById('penBtn').classList.add('active');
+    document.getElementById('eraserBtn').classList.remove('active');
+  });
+});
+
+document.getElementById('sizeSlider').addEventListener('input', e => {
+  brushSize = parseInt(e.target.value);
+});
+
+document.getElementById('penBtn').addEventListener('click', () => {
+  isEraser = false;
+  document.getElementById('penBtn').classList.add('active');
+  document.getElementById('eraserBtn').classList.remove('active');
+});
+
+document.getElementById('eraserBtn').addEventListener('click', () => {
+  isEraser = true;
+  document.getElementById('eraserBtn').classList.add('active');
+  document.getElementById('penBtn').classList.remove('active');
+});
+
+document.getElementById('clearBtn').addEventListener('click', () => {
+  worldStrokes = [];
+  activeStroke = null;
+  ctx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
+});
+
+// ══════════════════════════════════════════════════════════════
+//  SAVE FLOW
+// ══════════════════════════════════════════════════════════════
+document.getElementById('saveBtn').addEventListener('click', () => {
+  const composite = document.createElement('canvas');
+  composite.width = drawCanvas.width;
+  composite.height = drawCanvas.height;
+  const cctx = composite.getContext('2d');
+  try {
+    if (camFeed.srcObject && camFeed.readyState >= 2) {
+      cctx.drawImage(camFeed, 0, 0, composite.width, composite.height);
+    } else {
+      cctx.fillStyle = '#0a0a0f';
+      cctx.fillRect(0, 0, composite.width, composite.height);
+    }
+  } catch(e) {
+    cctx.fillStyle = '#0a0a0f';
+    cctx.fillRect(0, 0, composite.width, composite.height);
+  }
+  cctx.drawImage(drawCanvas, 0, 0);
+  pendingDataURL = composite.toDataURL('image/jpeg', 0.85);
+  document.getElementById('previewImg').src = pendingDataURL;
+  document.getElementById('pinTitle').value = '';
+  document.getElementById('pinLocation').value = `${userLat.toFixed(5)}, ${userLng.toFixed(5)}`;
+  document.getElementById('modal').classList.add('open');
+});
+
+function closeModal() {
+  document.getElementById('modal').classList.remove('open');
+  pendingDataURL = null;
+}
+
+function confirmSave() {
+  const title = document.getElementById('pinTitle').value.trim() || 'GRAFFITI';
+  const now = new Date();
+  const pin = {
+    id: Date.now(), lat: userLat, lng: userLng,
+    dataURL: pendingDataURL, title,
+    time: now.toLocaleDateString('ja-JP') + ' ' + now.toLocaleTimeString('ja-JP', {hour:'2-digit',minute:'2-digit'})
+  };
+  pins.push(pin);
+  try { localStorage.setItem('arGraffitiPins', JSON.stringify(pins)); } catch(e) {}
+  updatePinCount();
+  addPinToMap(pin);
+  closeModal();
+  worldStrokes = [];
+  ctx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
+  showToast(`📍 "${title}" を保存！`);
+  switchTab('map');
+}
+
+// ══════════════════════════════════════════════════════════════
+//  MAP
+// ══════════════════════════════════════════════════════════════
+function initMap() {
+  if (map) return;
+  map = L.map('map').setView([userLat, userLng], 15);
+  L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+    attribution:'© OpenStreetMap © CARTO', maxZoom:19
+  }).addTo(map);
+  const uIcon = L.divIcon({
+    html:'<div style="width:12px;height:12px;background:#00ff88;border-radius:50%;border:2px solid #fff;box-shadow:0 0 8px #00ff88"></div>',
+    className:'', iconSize:[12,12], iconAnchor:[6,6]
+  });
+  userMarker = L.marker([userLat, userLng], {icon:uIcon}).addTo(map).bindPopup('現在地');
+  pins.forEach(addPinToMap);
+}
+
+function addPinToMap(pin) {
+  if (!map) return;
+  const icon = L.divIcon({
+    html:`<img src="${pin.dataURL}" style="width:38px;height:38px;border-radius:6px;border:2px solid #ff2d78;object-fit:cover;box-shadow:0 0 10px #ff2d7880">`,
+    className:'', iconSize:[38,38], iconAnchor:[19,19]
+  });
+  L.marker([pin.lat, pin.lng], {icon}).addTo(map).bindPopup(`
+    <div class="graffiti-popup">
+      <img src="${pin.dataURL}">
+      <div class="pop-title">${pin.title}</div>
+      <div class="pop-time">${pin.time}</div>
+    </div>`, {maxWidth:220});
+}
+
+// ══════════════════════════════════════════════════════════════
+//  TABS / GPS / HELPERS
+// ══════════════════════════════════════════════════════════════
+function switchTab(tab) {
+  document.getElementById('arView').style.display = tab==='ar' ? 'flex' : 'none';
+  document.getElementById('mapView').style.display = tab==='map' ? 'flex' : 'none';
+  document.getElementById('tabAR').classList.toggle('active', tab==='ar');
+  document.getElementById('tabMap').classList.toggle('active', tab==='map');
+  if (tab==='map') {
+    initMap();
+    setTimeout(() => {
+      map.invalidateSize();
+      const last = pins[pins.length-1];
+      map.setView(last ? [last.lat,last.lng] : [userLat,userLng], 16);
+    }, 100);
+  }
+}
+
+if (navigator.geolocation) {
+  navigator.geolocation.watchPosition(pos => {
+    userLat = pos.coords.latitude;
+    userLng = pos.coords.longitude;
+    document.getElementById('coordVal').textContent =
+      `GPS: ${userLat.toFixed(4)},${userLng.toFixed(4)}`;
+    if (map && userMarker) userMarker.setLatLng([userLat, userLng]);
+  }, null, {enableHighAccuracy:true});
+}
+
+function setTrackStatus(msg, cls) {
+  const el = document.getElementById('trackStatus');
+  el.textContent = msg;
+  el.className = 'track-status ' + cls;
+}
+
+function updatePinCount() {
+  document.getElementById('pinCountVal').textContent = pins.length;
+}
+
+let toastTimer;
+function showToast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('show'), 2500);
+}
+
+updatePinCount();
+</script>
+</body>
+</html>
